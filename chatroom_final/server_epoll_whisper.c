@@ -32,7 +32,8 @@
 #define SALT_HEX_LEN        32    // 16 字节盐 → 32 位十六进制
 #define HASH_HEX_LEN        64    // SHA-256 → 64 位十六进制
 
-typedef struct {
+typedef struct 
+{
     int    fd;                       // 客户端 socket
     int    logged_in;                // 0=未登录 1=已登录（登录后才有 name/room）
     char   name[NAME_LEN];           // 用户名（账号）
@@ -44,7 +45,8 @@ typedef struct {
     time_t last_active;              // 最近活动时间，用于心跳/超时清理
 } Client;
 
-typedef struct {
+typedef struct 
+{
     int     epfd;
     Client *c;
 } SendCtx;
@@ -56,11 +58,12 @@ static volatile sig_atomic_t g_running = 1;
 static void disconnect(int epfd, Client *c);
 
 /* ================= 口令加盐哈希 ================= */
-
+//进制转换器，把二进制转化为十六进制方便存数据库
 static void bytes_to_hex(const uint8_t *in, size_t n, char *out)
 {
     static const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n; i++) 
+    {
         out[i * 2]     = hex[in[i] >> 4];
         out[i * 2 + 1] = hex[in[i] & 0x0f];
     }
@@ -68,6 +71,7 @@ static void bytes_to_hex(const uint8_t *in, size_t n, char *out)
 }
 
 /* 生成 16 字节随机盐（读 /dev/urandom），输出 32 位十六进制（需 ≥33 字节缓冲） */
+//随机盐生成器。它会去操作系统的 /dev/urandom 读取真正的随机数，生成一个 16 字节的随机字符串（盐）。（面试必吹：防止黑客用彩虹表撞库）
 static int make_salt(char *hex_out)
 {
     uint8_t raw[16];
@@ -81,6 +85,7 @@ static int make_salt(char *hex_out)
 }
 
 /* 口令哈希 = hex(SHA256(salt_hex ":" password))，输出 64 位十六进制（需 ≥65 字节缓冲） */
+//密码搅拌机。把用户输入的密码和刚才生成的盐拼在一起，扔进 SHA-256 算法里搅碎，变成一段 64 位的乱码。（面试必吹：数据库绝不存明文密码）
 static void hash_password(const char *password, const char *salt_hex, char *hex_out)
 {
     char buf[128];
@@ -91,27 +96,27 @@ static void hash_password(const char *password, const char *salt_hex, char *hex_
 }
 
 /* ================= 基础工具 ================= */
-
+//优雅退出的开关。收到 Ctrl+C 时，不立刻死掉，而是把 g_running 改成 0，告诉主循环准备下班。
 static void handle_sigint(int sig)
 {
     (void)sig;
     g_running = 0;   // 只置标志位，真正的清理动作回主循环做
 }
-
+//非阻塞开关。用 fcntl 把 socket 变成非阻塞，配合 epoll 的 ET 模式用。
 static int set_nonblocking(int fd)
 {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
-
+//按号找人。遍历 1024 个槽位，根据 fd 找到对应的客户端结构体
 static Client *find_by_fd(int fd)
 {
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (clients[i].fd == fd) return &clients[i];
     return NULL;
 }
-
+//按名找人。遍历槽位，根据用户名找客户端（私聊、顶号时用）。
 static Client *find_by_name(const char *name)
 {
     for (int i = 0; i < MAX_CLIENTS; i++)
@@ -119,14 +124,14 @@ static Client *find_by_name(const char *name)
             return &clients[i];
     return NULL;
 }
-
+//分配座位。找个空座位（fd == -1）。
 static int alloc_slot(void)
 {
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (clients[i].fd == -1) return i;
     return -1;
 }
-
+//退房打扫。清空座位，把 fd 置 -1，名字、房间、缓冲区长度全部清零，防止下个客人串台。
 static void reset_slot(Client *c)
 {
     c->fd = -1;
@@ -138,10 +143,12 @@ static void reset_slot(Client *c)
 }
 
 /* 从接收缓冲区取一条以 '\n' 结尾的完整消息（粘包/半包处理的关键） */
+//裁缝剪刀。从 rbuf 里找 \n。找到了就切出一句话，剩下的半包用 memmove 移到最前面；找不到就返回 0，等下次再拼。
 static int extract_line(Client *c, char *line, size_t line_size)
 {
     char *nl = memchr(c->rbuf, '\n', c->rbuf_len);
-    if (nl == NULL) {
+    if (nl == NULL) 
+    {
         if (c->rbuf_len >= RECV_BUF_SIZE - 1) c->rbuf_len = 0;   // 超长非法数据直接清空
         return 0;
     }
@@ -157,11 +164,13 @@ static int extract_line(Client *c, char *line, size_t line_size)
 }
 
 /* 发送数据：能直接发就发，发不出去/发不完进发送缓冲区，交给 EPOLLOUT 刷 */
+//快递发货员。先尝试直接 send。如果发不出去（EAGAIN），就把数据塞进 sbuf 发送缓冲区，并注册 EPOLLOUT。
 static int client_send(Client *c, const char *data, size_t len)
 {
     if (c->fd == -1) return -1;
 
-    if (c->sbuf_len > 0) {                       // 已有积压，统一追加排队避免乱序
+    if (c->sbuf_len > 0) 
+    {                       // 已有积压，统一追加排队避免乱序
         if (c->sbuf_len + len > SEND_BUF_SIZE) return -1;
         memcpy(c->sbuf + c->sbuf_len, data, len);
         c->sbuf_len += len;
@@ -169,8 +178,10 @@ static int client_send(Client *c, const char *data, size_t len)
     }
 
     ssize_t sent = send(c->fd, data, len, 0);
-    if (sent < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {   // 内核发送缓冲满，进队列
+    if (sent < 0) 
+    {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) 
+        {   // 内核发送缓冲满，进队列
             if (len > SEND_BUF_SIZE) return -1;
             memcpy(c->sbuf, data, len);
             c->sbuf_len = len;
@@ -178,7 +189,8 @@ static int client_send(Client *c, const char *data, size_t len)
         }
         return -1;
     }
-    if ((size_t)sent < len) {                    // 只发出去一部分
+    if ((size_t)sent < len) 
+    {                    // 只发出去一部分
         size_t remain = len - (size_t)sent;
         memcpy(c->sbuf, data + sent, remain);
         c->sbuf_len = remain;
@@ -188,11 +200,14 @@ static int client_send(Client *c, const char *data, size_t len)
 }
 
 /* 把发送缓冲区积压的数据尽量刷出去 */
+//清理积压库存。当 EPOLLOUT 触发时，循环把 sbuf 里的数据发出去，发完就取消 EPOLLOUT 监听。
 static int flush_send(Client *c)
 {
-    while (c->sbuf_len > 0) {
+    while (c->sbuf_len > 0) 
+    {
         ssize_t sent = send(c->fd, c->sbuf, c->sbuf_len, 0);
-        if (sent < 0) {
+        if (sent < 0) 
+        {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 1;
             return -1;
         }
@@ -201,7 +216,7 @@ static int flush_send(Client *c)
     }
     return 0;
 }
-
+//修改监控列表。通过 epoll_ctl(MOD) 动态调整对这个 fd 的监听（比如加上或去掉 EPOLLOUT）。
 static void update_events(int epfd, Client *c, int want_write)
 {
     struct epoll_event ev;
@@ -213,6 +228,7 @@ static void update_events(int epfd, Client *c, int want_write)
 /* ================= 发送 / 广播 ================= */
 
 /* 给单个客户端发一条系统消息（带格式化） */
+//私人秘书。给特定的某个客户端发一条系统提示（支持类似 printf 的变长参数）
 static void sys_msg(int epfd, Client *c, const char *fmt, ...)
 {
     char buf[512];
@@ -226,10 +242,13 @@ static void sys_msg(int epfd, Client *c, const char *fmt, ...)
 }
 
 /* 给所有已登录用户广播（全局，用于上下线通知） */
+
+//全服大喇叭。给所有已登录的用户发消息（比如有人上线/下线时播报）
 static void broadcast_all(int epfd, int except_fd, const char *msg)
 {
     size_t len = strlen(msg);
-    for (int i = 0; i < MAX_CLIENTS; i++) {
+    for (int i = 0; i < MAX_CLIENTS; i++) 
+    {
         Client *c = &clients[i];
         if (c->fd == -1 || c->fd == except_fd || !c->logged_in) continue;
         if (client_send(c, msg, len) == 1) update_events(epfd, c, 1);
@@ -237,10 +256,12 @@ static void broadcast_all(int epfd, int except_fd, const char *msg)
 }
 
 /* 给某个房间内所有用户广播（多房间的关键：按 room 过滤） */
+//房间专属喇叭。只给和自己处于同一个 room 的人发消息。（面试必吹：多房间路由）
 static void broadcast_room(int epfd, const char *room, int except_fd, const char *msg)
 {
     size_t len = strlen(msg);
-    for (int i = 0; i < MAX_CLIENTS; i++) {
+    for (int i = 0; i < MAX_CLIENTS; i++) 
+    {
         Client *c = &clients[i];
         if (c->fd == -1 || c->fd == except_fd || !c->logged_in) continue;
         if (strcmp(c->room, room) != 0) continue;
@@ -249,6 +270,7 @@ static void broadcast_room(int epfd, const char *room, int except_fd, const char
 }
 
 /* 安全的字符串拼接，避免多行内容（房间/在线列表）撑爆缓冲区 */
+//安全拼接器。用于把多个房间名、在线用户拼接成一条长消息时，防止 sprintf 导致缓冲区溢出（类似网关里的 snprintf 思想）
 static int append_str(char *buf, int cap, int off, const char *fmt, ...)
 {
     if (off >= cap) return cap;
@@ -264,6 +286,7 @@ static int append_str(char *buf, int cap, int off, const char *fmt, ...)
 /* ================= 账户 + 登录 ================= */
 
 /* 补发离线私聊消息 */
+//离线消息快递员。一个回调函数，每查到一条离线消息，就通过 client_send 发给刚上线的人
 static void offline_cb(void *ctx, const char *sender, const char *content)
 {
     SendCtx *sc = (SendCtx *)ctx;
@@ -271,7 +294,7 @@ static void offline_cb(void *ctx, const char *sender, const char *content)
     int n = snprintf(buf, sizeof(buf), "[离线] %s: %s\n", sender, content);
     if (client_send(sc->c, buf, (size_t)n) == 1) update_events(sc->epfd, sc->c, 1);
 }
-
+//补发离线消息。登录成功后，去数据库里把这个人的离线私聊全查出来，交给 offline_cb 发出去
 static void flush_offline(int epfd, Client *c)
 {
     SendCtx ctx = { epfd, c };
@@ -280,11 +303,17 @@ static void flush_offline(int epfd, Client *c)
 }
 
 /* 注册 / 登录共用：把 client 标记为已登录、进默认房间、广播、补发离线消息 */
+/*  登录成功总指挥。无论注册还是登录，成功后都会走这里：
+    检查有没有同名在线（有就踢掉旧的，顶号）。
+    设置 logged_in = 1，分配默认房间。
+    全服广播“xxx进入了”。
+    调用 flush_offline 补发离线消息  */
 static void finish_login(int epfd, Client *c, const char *username)
 {
     // 同名账号已在线 → 顶掉旧连接（模拟「单点登录」）
     Client *old = find_by_name(username);
-    if (old != NULL && old != c) {
+    if (old != NULL && old != c) 
+    {
         const char *kick = "[系统] 你的账号在别处登录，本连接已断开\n";
         if (client_send(old, kick, strlen(kick)) == 1) update_events(epfd, old, 1);
         disconnect(epfd, old);
@@ -302,11 +331,12 @@ static void finish_login(int epfd, Client *c, const char *username)
 
     flush_offline(epfd, c);
 }
-
+//注册处理。校验格式、生成盐、算哈希、写数据库，然后调用 finish_login
 static void handle_reg(int epfd, Client *c, const char *line)
 {
     char user[NAME_LEN], pass[64];
-    if (sscanf(line, "/reg %31s %63s", user, pass) != 2) {
+    if (sscanf(line, "/reg %31s %63s", user, pass) != 2)
+    {
         sys_msg(epfd, c, "[系统] 格式：/reg <用户名> <密码>\n");
         return;
     }
@@ -323,11 +353,12 @@ static void handle_reg(int epfd, Client *c, const char *line)
 
     finish_login(epfd, c, user);   // 注册成功直接登录
 }
-
+//登录处理。去库里查密码哈希，比对成功后，调用 finish_login
 static void handle_login(int epfd, Client *c, const char *line)
 {
     char user[NAME_LEN], pass[64];
-    if (sscanf(line, "/login %31s %63s", user, pass) != 2) {
+    if (sscanf(line, "/login %31s %63s", user, pass) != 2) 
+    {
         sys_msg(epfd, c, "[系统] 格式：/login <用户名> <密码>\n");
         return;
     }
@@ -339,7 +370,8 @@ static void handle_login(int epfd, Client *c, const char *line)
 
     char hash[HASH_HEX_LEN + 1];
     hash_password(pass, stored_salt, hash);
-    if (strcmp(hash, stored_hash) != 0) {
+    if (strcmp(hash, stored_hash) != 0) 
+    {
         sys_msg(epfd, c, "[系统] 登录失败：密码错误\n");
         return;
     }
@@ -348,8 +380,7 @@ static void handle_login(int epfd, Client *c, const char *line)
 }
 
 /* ================= 聊天 / 私聊 ================= */
-
-/* 普通群聊：发到当前房间，并持久化 */
+//群聊。把普通消息拼上 [房间名] 用户名: 内容，扔给 broadcast_room，并存入数据库（db_msg_insert）
 static void handle_chat(int epfd, Client *c, const char *line)
 {
     char buf[2048];
@@ -359,28 +390,35 @@ static void handle_chat(int epfd, Client *c, const char *line)
     db_msg_insert("group", c->room, c->name, NULL, line, 1);
 }
 
-/* 私聊：在线直接送达；不在线落库为离线消息，等对方上线补发 */
+/*  私聊。解析出目标用户和内容。
+    若对方在线：直接发，存数据库。
+    若对方不在线：查库确认对方存在后，将消息存入数据库并标记为“未发送”（db_msg_insert 的最后一个参数为 0）*/
 static void handle_whisper(int epfd, Client *c, const char *line)
 {
     char target[NAME_LEN], msg[1024];
-    if (sscanf(line, "/w %31s %1023[^\n]", target, msg) != 2) {
+    if (sscanf(line, "/w %31s %1023[^\n]", target, msg) != 2) 
+    {
         sys_msg(epfd, c, "[系统] 格式：/w <用户名> <消息>\n");
         return;
     }
-    if (strcmp(target, c->name) == 0) {
+    if (strcmp(target, c->name) == 0) 
+    {
         sys_msg(epfd, c, "[系统] 不能私聊自己\n");
         return;
     }
 
     Client *t = find_by_name(target);
-    if (t != NULL) {
+    if (t != NULL) 
+    {
         // 在线 → 直接送达 + 落库（已送达）
         char buf[2048];
         int n = snprintf(buf, sizeof(buf), "[私聊] %s: %s\n", c->name, msg);
         if (client_send(t, buf, (size_t)n) == 1) update_events(epfd, t, 1);
         db_msg_insert("private", "", c->name, target, msg, 1);
         sys_msg(epfd, c, "[系统] 已私聊 %s\n", target);
-    } else {
+    } 
+    else 
+    {
         // 不在线 → 检查对方是否注册用户，决定存不存离线消息
         char h[HASH_HEX_LEN + 1], s[SALT_HEX_LEN + 1];
         int rc = db_user_find(target, h, sizeof(h), s, sizeof(s));
@@ -396,15 +434,17 @@ static void handle_whisper(int epfd, Client *c, const char *line)
 }
 
 /* ================= 多房间 ================= */
-
+//切房间。先向旧房间广播“我走了”，修改 room 变量，再向新房间广播“我来了”
 static void handle_join(int epfd, Client *c, const char *line)
 {
     char room[NAME_LEN];
-    if (sscanf(line, "/join %31s", room) != 1) {
+    if (sscanf(line, "/join %31s", room) != 1) 
+    {
         sys_msg(epfd, c, "[系统] 格式：/join <房间名>\n");
         return;
     }
-    if (strcmp(room, c->room) == 0) {
+    if (strcmp(room, c->room) == 0) 
+    {
         sys_msg(epfd, c, "[系统] 你已经在房间 %s\n", room);
         return;
     }
@@ -422,14 +462,15 @@ static void handle_join(int epfd, Client *c, const char *line)
 
     sys_msg(epfd, c, "[系统] 你已切换到房间 %s（输入 /history 查看聊天记录）\n", c->room);
 }
-
+//查房间。遍历所有的客户端，统计一下每个房间里有多少人，然后打印给用户看
 static void handle_rooms(int epfd, Client *c)
 {
     typedef struct { char name[NAME_LEN]; int count; } RoomStat;
     RoomStat rooms[MAX_CLIENTS];
     int nroom = 0;
 
-    for (int i = 0; i < MAX_CLIENTS; i++) {
+    for (int i = 0; i < MAX_CLIENTS; i++) 
+    {
         Client *u = &clients[i];
         if (u->fd == -1 || !u->logged_in) continue;
         int found = -1;
@@ -440,7 +481,9 @@ static void handle_rooms(int epfd, Client *c)
             rooms[nroom].name[NAME_LEN - 1] = '\0';
             rooms[nroom].count = 1;
             nroom++;
-        } else {
+        } 
+        else 
+        {
             rooms[found].count++;
         }
     }
@@ -452,13 +495,14 @@ static void handle_rooms(int epfd, Client *c)
                          strcmp(rooms[j].name, c->room) == 0 ? " ← 你在这里" : "");
     sys_msg(epfd, c, "%s", buf);
 }
-
+//查在线。遍历所有客户端，把名字和所在的房间列出来发给用户看。
 static void handle_online(int epfd, Client *c)
 {
     char buf[4096];
     int off = append_str(buf, sizeof(buf), 0, "[系统] 在线用户：\n");
     int count = 0;
-    for (int i = 0; i < MAX_CLIENTS; i++) {
+    for (int i = 0; i < MAX_CLIENTS; i++)
+    {
         Client *u = &clients[i];
         if (u->fd == -1 || !u->logged_in) continue;
         count++;
@@ -470,7 +514,7 @@ static void handle_online(int epfd, Client *c)
 }
 
 /* ================= 历史记录 ================= */
-
+//历史消息播报员。查库时的回调函数，查到一条历史记录就发给客户端
 static void history_cb(void *ctx, const char *sender, const char *content)
 {
     SendCtx *sc = (SendCtx *)ctx;
@@ -478,11 +522,12 @@ static void history_cb(void *ctx, const char *sender, const char *content)
     int n = snprintf(buf, sizeof(buf), "  %s: %s\n", sender, content);
     if (client_send(sc->c, buf, (size_t)n) == 1) update_events(sc->epfd, sc->c, 1);
 }
-
+//查历史。限制用户查询的条数（默认20，最大100），调用数据库查询历史记录
 static void handle_history(int epfd, Client *c, const char *line)
 {
     int limit = DEFAULT_HISTORY, n = 0;
-    if (sscanf(line, "/history %d", &n) == 1) {
+    if (sscanf(line, "/history %d", &n) == 1) 
+    {
         if (n < 1) n = 1;
         if (n > MAX_HISTORY) n = MAX_HISTORY;
         limit = n;
@@ -495,7 +540,7 @@ static void handle_history(int epfd, Client *c, const char *line)
 }
 
 /* ================= 帮助 / 命令分发 ================= */
-
+//说明书。直接发一段长文本，告诉用户怎么玩
 static void send_help(int epfd, Client *c)
 {
     const char *help =
@@ -512,13 +557,16 @@ static void send_help(int epfd, Client *c)
     if (client_send(c, help, strlen(help)) == 1) update_events(epfd, c, 1);
 }
 
-/* 处理一条完整消息（已去掉末尾换行符） */
+/* 核心路由器。收到完整的一行字后，靠它分发：
+   没登录？只能走 /reg 和 /login。
+   登录了？以 /w 开头的走私聊，/join 的走切房间，普通文字走群聊。 */
 static void handle_line(int epfd, Client *c, char *line)
 {
     if (line[0] == '\0') return;
 
     // 未登录：只放行注册/登录/帮助
-    if (!c->logged_in) {
+    if (!c->logged_in) 
+    {
         if (strncmp(line, "/reg ", 5) == 0)      { handle_reg(epfd, c, line); return; }
         if (strncmp(line, "/login ", 7) == 0)    { handle_login(epfd, c, line); return; }
         if (strcmp(line, "/help") == 0)          { send_help(epfd, c); return; }
@@ -541,14 +589,15 @@ static void handle_line(int epfd, Client *c, char *line)
 
 /* ================= 连接管理 ================= */
 
-/* 读一次客户端数据并尝试解析完整消息 */
+/*抽水机。recv 网络数据，追加到 rbuf，然后循环调用 */
 static int handle_recv(int epfd, Client *c)
 {
     char tmp[RECV_BUF_SIZE];
     ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
 
     if (n == 0) return 0;
-    if (n < 0) {
+    if (n < 0) 
+    {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return 1;
         return 0;
     }
@@ -562,13 +611,14 @@ static int handle_recv(int epfd, Client *c)
         handle_line(epfd, c, line);
     return 1;
 }
-
+//送客与打扫。从 epoll 删除，给其他人发下线广播，关闭 fd，reset_slot 清理槽位
 static void disconnect(int epfd, Client *c)
 {
     if (c->fd == -1) return;
     epoll_ctl(epfd, EPOLL_CTL_DEL, c->fd, NULL);
 
-    if (c->logged_in) {
+    if (c->logged_in) 
+    {
         char sys_buf[128];
         snprintf(sys_buf, sizeof(sys_buf), "[系统] %s 离开了聊天室\n", c->name);
         broadcast_all(epfd, c->fd, sys_buf);
@@ -582,21 +632,36 @@ int main(void)
     signal(SIGINT, handle_sigint);
     signal(SIGPIPE, SIG_IGN);   // 防止向已关闭连接写数据触发 SIGPIPE 把进程干掉
 
-    for (int i = 0; i < MAX_CLIENTS; i++) { clients[i].fd = -1; clients[i].logged_in = 0; }
+    for (int i = 0; i < MAX_CLIENTS; i++) 
+    { 
+        clients[i].fd = -1; 
+        clients[i].logged_in = 0; 
+    }
 
-    if (db_init("chatroom.db") != 0) {
+    if (db_init("chatroom.db") != 0) 
+    {
         fprintf(stderr, "[服务端] 数据库初始化失败\n");
         return 1;
     }
     printf("[服务端] 数据库就绪 (chatroom.db)\n");
 
     int listen_fd = Socket_server_init(PORT);
-    if (listen_fd < 0) { db_close(); return 1; }
+    if (listen_fd < 0) 
+    { 
+        db_close(); 
+        return 1; 
+    }
     set_nonblocking(listen_fd);
     printf("[服务端] 启动成功，epoll 监听端口 %d...\n", PORT);
 
     int epfd = epoll_create(1);
-    if (epfd < 0) { perror("epoll_create"); close(listen_fd); db_close(); return 1; }
+    if (epfd < 0) 
+    { 
+        perror("epoll_create"); 
+        close(listen_fd); 
+        db_close(); 
+        return 1; 
+    }
 
     struct epoll_event ev;
     ev.events = EPOLLIN;
@@ -605,9 +670,11 @@ int main(void)
 
     struct epoll_event events[MAX_EVENTS];
 
-    while (g_running) {
+    while (g_running) 
+    {
         int n = epoll_wait(epfd, events, MAX_EVENTS, 1000);   // 1s 超时顺便做超时清理
-        if (n < 0) {
+        if (n < 0) 
+        {
             if (errno == EINTR) continue;
             perror("epoll_wait");
             break;
@@ -615,11 +682,13 @@ int main(void)
 
         time_t now = time(NULL);
 
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n; i++) 
+        {
             int fd = events[i].data.fd;
             uint32_t evs = events[i].events;
-
-            if (fd == listen_fd) {
+//分支 A：有新客人（fd == listen_fd）accept 接客，设置非阻塞，给他分配一个空闲槽位（alloc_slot），然后把他的 fd 注册到 epoll 里。
+            if (fd == listen_fd) 
+            {
                 struct sockaddr_in c_addr;
                 socklen_t c_len = sizeof(c_addr);
                 int c_fd = accept(listen_fd, (struct sockaddr *)&c_addr, &c_len);
@@ -627,7 +696,11 @@ int main(void)
                 set_nonblocking(c_fd);
 
                 int slot = alloc_slot();
-                if (slot < 0) { close(c_fd); continue; }
+                if (slot < 0) 
+                { 
+                    close(c_fd); 
+                    continue; 
+                }
                 Client *c = &clients[slot];
                 c->fd = c_fd;
                 c->logged_in = 0;
@@ -642,27 +715,47 @@ int main(void)
                 nev.data.fd = c_fd;
                 epoll_ctl(epfd, EPOLL_CTL_ADD, c_fd, &nev);
                 printf("新客户端连入, fd=%d\n", c_fd);
-            } else {
+            } 
+            else 
+            {
                 Client *c = find_by_fd(fd);
                 if (c == NULL) continue;
-
-                if (evs & (EPOLLERR | EPOLLHUP)) { disconnect(epfd, c); continue; }
-                if (evs & EPOLLIN) {
-                    if (handle_recv(epfd, c) == 0) { disconnect(epfd, c); continue; }
+//分支 D：连接异常断开（EPOLLERR / EPOLLHUP）比如对方拔网线了，直接调用 disconnect 清理。
+                if (evs & (EPOLLERR | EPOLLHUP)) 
+                { 
+                    disconnect(epfd, c); 
+                    continue; 
                 }
-                if (evs & EPOLLOUT) {
+//分支 B：有数据可读（EPOLLIN）调用 handle_recv 去 recv 数据，扔进缓冲区拆包。如果对方断开（返回 0），直接 disconnect 送客。
+                if (evs & EPOLLIN) 
+                {
+                    if (handle_recv(epfd, c) == 0)
+                    { 
+                        disconnect(epfd, c); 
+                        continue; 
+                    }
+                }
+//分支 C：有数据可写（EPOLLOUT）调用 flush_send，把之前积压在 sbuf 里没发完的数据继续发出去。发完了就通过 update_events 把写事件撤掉。
+                if (evs & EPOLLOUT)
+                {
                     int r = flush_send(c);
-                    if (r < 0) { disconnect(epfd, c); continue; }
+                    if (r < 0) 
+                    { 
+                        disconnect(epfd, c); 
+                        continue; 
+                    }
                     if (r == 0) update_events(epfd, c, 0);
                 }
             }
         }
 
         // 心跳/超时清理：未登录连接只给 LOGIN_TIMEOUT 秒
-        for (int i = 0; i < MAX_CLIENTS; i++) {
+        for (int i = 0; i < MAX_CLIENTS; i++) 
+        {
             Client *c = &clients[i];
             int timeout = c->logged_in ? CLIENT_IDLE_TIMEOUT : LOGIN_TIMEOUT;
-            if (c->fd != -1 && now - c->last_active > timeout) {
+            if (c->fd != -1 && now - c->last_active > timeout) 
+            {
                 printf("客户端 fd=%d 超过 %d 秒无活动，已踢下线\n", c->fd, timeout);
                 disconnect(epfd, c);
             }
@@ -671,9 +764,11 @@ int main(void)
 
     printf("\n[服务端] 收到退出信号，正在优雅关闭...\n");
     const char *bye = "[系统] 服务器关闭，再见\n";
-    for (int i = 0; i < MAX_CLIENTS; i++) {
+    for (int i = 0; i < MAX_CLIENTS; i++) 
+    {
         Client *c = &clients[i];
-        if (c->fd != -1) {
+        if (c->fd != -1) 
+        {
             send(c->fd, bye, strlen(bye), 0);
             close(c->fd);
             c->fd = -1;
