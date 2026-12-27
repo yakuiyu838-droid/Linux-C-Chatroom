@@ -231,7 +231,7 @@ static void update_events(int epfd, Client *c, int want_write)
 //私人秘书。给特定的某个客户端发一条系统提示（支持类似 printf 的变长参数）
 static void sys_msg(int epfd, Client *c, const char *fmt, ...)
 {
-    char buf[512];
+    char buf[4096];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -292,6 +292,8 @@ static void offline_cb(void *ctx, const char *sender, const char *content)
     SendCtx *sc = (SendCtx *)ctx;
     char buf[2048];
     int n = snprintf(buf, sizeof(buf), "[离线] %s: %s\n", sender, content);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;   // 截断时按实际写入长度发，避免越界读
     if (client_send(sc->c, buf, (size_t)n) == 1) update_events(sc->epfd, sc->c, 1);
 }
 //补发离线消息。登录成功后，去数据库里把这个人的离线私聊全查出来，交给 offline_cb 发出去
@@ -413,6 +415,8 @@ static void handle_whisper(int epfd, Client *c, const char *line)
         // 在线 → 直接送达 + 落库（已送达）
         char buf[2048];
         int n = snprintf(buf, sizeof(buf), "[私聊] %s: %s\n", c->name, msg);
+        if (n < 0) n = 0;
+        if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
         if (client_send(t, buf, (size_t)n) == 1) update_events(epfd, t, 1);
         db_msg_insert("private", "", c->name, target, msg, 1);
         sys_msg(epfd, c, "[系统] 已私聊 %s\n", target);
@@ -520,6 +524,8 @@ static void history_cb(void *ctx, const char *sender, const char *content)
     SendCtx *sc = (SendCtx *)ctx;
     char buf[2048];
     int n = snprintf(buf, sizeof(buf), "  %s: %s\n", sender, content);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;   // 截断时按实际写入长度发，避免越界读
     if (client_send(sc->c, buf, (size_t)n) == 1) update_events(sc->epfd, sc->c, 1);
 }
 //查历史。限制用户查询的条数（默认20，最大100），调用数据库查询历史记录
@@ -582,8 +588,11 @@ static void handle_line(int epfd, Client *c, char *line)
     if (strcmp(line, "/online") == 0)            { handle_online(epfd, c); return; }
     if (strncmp(line, "/history", 8) == 0)       { handle_history(epfd, c, line); return; }
     if (strcmp(line, "/help") == 0)              { send_help(epfd, c); return; }
-    if (strncmp(line, "/reg ", 5) == 0)          { handle_reg(epfd, c, line); return; }
-    if (strncmp(line, "/login ", 7) == 0)        { handle_login(epfd, c, line); return; }
+    if (strncmp(line, "/reg ", 5) == 0 || strncmp(line, "/login ", 7) == 0)
+    {
+        sys_msg(epfd, c, "[系统] 你已登录，如需切换账号请重新连接\n");
+        return;
+    }
     sys_msg(epfd, c, "[系统] 未知命令，输入 /help 查看\n");
 }
 

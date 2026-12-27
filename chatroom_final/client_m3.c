@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <termios.h>
+#include <signal.h>
 #include <ctype.h>
 
 #include "Socket_client_init.h"
@@ -18,7 +19,7 @@
 // 【新增】定义最大允许发送的字符数（这里设定为 500 字节，约 160 个汉字）
 #define MAX_MSG_LEN 500 
 
-static int g_connected = 1;   
+static volatile sig_atomic_t g_connected = 1;
 
 /* 把 buf 完整发送出去，处理部分发送的情况 */
 static int send_all(int fd, const char *buf, size_t len)
@@ -124,6 +125,7 @@ void *receive_thread(void *arg)
                  *         （前缀 "\r\033[K[新消息] %s\n> " 清行防重叠），fflush(stdout) */
                 *nl = '\0';
                 printf(" \r\033[K[新消息] %s\n> ", rbuf +consumed);
+                fflush(stdout);
                 /* 填空11：consumed 前进到 '\n' 的下一个位置 */
                 consumed = (size_t)(nl - rbuf) + 1;
             }
